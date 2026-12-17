@@ -29,13 +29,14 @@
         "iam:CreateServiceLinkedRole",
         "organizations:ListHandshakesForAccount",
         "organizations:AcceptHandshake",
+        "organizations:DeclineHandshake",
         "organizations:LeaveOrganization"
       ]
     },
     {
-      "Sid": "DenyAcceptHandshakeExceptFromOpsimaOrganization",
+      "Sid": "DenyAcceptAndDeclineHandshakeExceptFromOpsimaOrganization",
       "Effect": "Deny",
-      "Action": "organizations:AcceptHandshake",
+      "Action": ["organizations:AcceptHandshake", "organizations:DeclineHandshake"],
       "NotResource": "arn:aws:organizations::730335300397:handshake/o-6wvylp8huu/invite/*"
     },
     {
@@ -44,6 +45,7 @@
       "Action": [
         "organizations:ListHandshakesForAccount",
         "organizations:AcceptHandshake",
+        "organizations:DeclineHandshake",
         "organizations:LeaveOrganization"
       ],
       "Resource": "*",

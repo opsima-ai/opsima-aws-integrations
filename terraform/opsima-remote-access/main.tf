@@ -294,12 +294,13 @@ resource "aws_lambda_function" "handle_opsima_accounts" {
 
   environment {
     variables = {
-      OPSIMA_OU_ID                 = local.ou_id
-      ORGANIZATION_ID              = var.organization_id
-      ORGANIZATION_ROOT_ID         = var.organization_root_id
-      OPSIMA_ORGANIZATION_ID       = var.opsima_organization_id
-      OPSIMA_MANAGEMENT_ACCOUNT_ID = var.opsima_management_account_id
-      RESTRICT_ACCOUNT_TRANSFERS   = tostring(var.restrict_account_transfers)
+      OPSIMA_OU_ID                    = local.ou_id
+      ORGANIZATION_ID                 = var.organization_id
+      ORGANIZATION_ROOT_ID            = var.organization_root_id
+      OPSIMA_ORGANIZATION_ID          = var.opsima_organization_id
+      OPSIMA_MANAGEMENT_ACCOUNT_ID    = var.opsima_management_account_id
+      OPSIMA_ONE_TIME_PASSCODE_BUCKET = var.opsima_one_time_passcode_bucket
+      RESTRICT_ACCOUNT_TRANSFERS      = tostring(var.restrict_account_transfers)
     }
   }
 

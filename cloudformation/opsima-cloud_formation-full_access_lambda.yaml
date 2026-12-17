@@ -32,6 +32,11 @@ Parameters:
     Default: '730335300397'
     Description: '(DO NOT CHANGE) Management Account of the Opsima AWS Organization'
     AllowedPattern: '^[0-9]{12}$'
+  OpsimaOneTimePasscodeBucket:
+    Type: String
+    Default: 'opsima-otp-prod'
+    Description: '(DO NOT CHANGE) Opsima S3 bucket from which a transferred account reads the one-time passcode required to accept its invitation'
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
   CreateCURBucket:
     Type: String
     Default: 'true'
@@ -281,6 +286,7 @@ Resources:
           ORGANIZATION_ROOT_ID: !Ref OrganizationRootId
           OPSIMA_ORGANIZATION_ID: !Ref OpsimaOrganizationId
           OPSIMA_MANAGEMENT_ACCOUNT_ID: !Ref OpsimaManagementAccountId
+          OPSIMA_ONE_TIME_PASSCODE_BUCKET: !Ref OpsimaOneTimePasscodeBucket
       Tags:
         - Key: owner
           Value: opsima
