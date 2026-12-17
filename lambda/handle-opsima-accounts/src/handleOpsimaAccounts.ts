@@ -5,9 +5,13 @@ import {
   MoveAccountCommand,
   InviteAccountToOrganizationCommand,
   AcceptHandshakeCommand,
+  DeclineHandshakeCommand,
+  paginateListHandshakesForAccount,
   DescribeOrganizationCommand,
   HandshakePartyType,
+  type Handshake,
 } from "@aws-sdk/client-organizations";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { STSClient, AssumeRoleCommand, GetCallerIdentityCommand } from "@aws-sdk/client-sts";
 
 type CreateInput = {
@@ -47,12 +51,14 @@ type SessionCredentials = {
   sessionToken: string;
 };
 
-const LAMBDA_VERSION = "11.1.0";
+const LAMBDA_VERSION = "11.2.0-rc.1";
 const ROLE_NAME = "OpsimaOrganizationAccountAccessRole";
 const OPSIMA_OU_ID = process.env.OPSIMA_OU_ID!;
 const ORGANIZATION_ROOT_ID = process.env.ORGANIZATION_ROOT_ID!;
 const OPSIMA_ORGANIZATION_ID = process.env.OPSIMA_ORGANIZATION_ID!;
 const OPSIMA_MANAGEMENT_ACCOUNT_ID = process.env.OPSIMA_MANAGEMENT_ACCOUNT_ID!;
+const OPSIMA_ONE_TIME_PASSCODE_BUCKET = process.env.OPSIMA_ONE_TIME_PASSCODE_BUCKET!;
+const OPSIMA_ONE_TIME_PASSCODE_BUCKET_REGION = "eu-west-1";
 const ORGANIZATION_ID = process.env.ORGANIZATION_ID!;
 const RESTRICT_ACCOUNT_TRANSFERS = process.env.RESTRICT_ACCOUNT_TRANSFERS === "true";
 const ASSUME_ROLE_DURATION_SECONDS = 900; // STS minimum
@@ -250,12 +256,18 @@ function getManagementAccountId(context: InvocationContext | undefined): string 
   return accountId;
 }
 
+function buildInvitationArnPrefix(managementAccountId: string): string {
+  return `arn:aws:organizations::${managementAccountId}:handshake/${ORGANIZATION_ID}/invite/`;
+}
+
 /**
  * Session policy applied to the role assumed in the invited account. The session can only:
  * - prove which organization the account currently belongs to,
- * - accept an invitation issued by THIS organization,
+ * - list the invitations received by the account,
+ * - accept or decline an invitation issued by THIS organization,
  * - leave the Opsima Organization only, which AcceptHandshake performs implicitly
  * - create the Organizations service-linked role of the invited account only
+ * - read the one-time passcode of the invited account only, in the Opsima bucket
  * Everything else the role could do (AdministratorAccess) is denied for this session.
  */
 function buildAcceptInvitationSessionPolicy(
@@ -272,10 +284,16 @@ function buildAcceptInvitationSessionPolicy(
         Resource: "*",
       },
       {
-        Sid: "AcceptInvitationFromThisOrganizationOnly",
+        Sid: "ListInvitationsOfThisAccount",
         Effect: "Allow",
-        Action: "organizations:AcceptHandshake",
-        Resource: `arn:aws:organizations::${managementAccountId}:handshake/${ORGANIZATION_ID}/invite/*`,
+        Action: "organizations:ListHandshakesForAccount",
+        Resource: "*",
+      },
+      {
+        Sid: "AnswerInvitationFromThisOrganizationOnly",
+        Effect: "Allow",
+        Action: ["organizations:AcceptHandshake", "organizations:DeclineHandshake"],
+        Resource: `${buildInvitationArnPrefix(managementAccountId)}*`,
       },
       {
         Sid: "LeaveOpsimaOrganizationOnAccept",
@@ -294,6 +312,12 @@ function buildAcceptInvitationSessionPolicy(
         Condition: {
           StringEquals: { "iam:AWSServiceName": "organizations.amazonaws.com" },
         },
+      },
+      {
+        Sid: "ReadOneTimePasscodeOfThisAccountOnly",
+        Effect: "Allow",
+        Action: "s3:GetObject",
+        Resource: `arn:aws:s3:::${OPSIMA_ONE_TIME_PASSCODE_BUCKET}/${accountId}.json`,
       },
     ],
   });
@@ -361,12 +385,32 @@ async function verifyInvitedAccount(
   }
 }
 
+async function declineOpenInvitation(
+  managementAccountId: string,
+  credentials: SessionCredentials,
+): Promise<void> {
+  const client = new OrganizationsClient({ credentials });
+  const invitationArnPrefix = buildInvitationArnPrefix(managementAccountId);
+
+  for await (const { Handshakes = [] } of paginateListHandshakesForAccount({ client }, {})) {
+    const openInvitation = Handshakes.find(
+      ({ Arn, State }) => State === "OPEN" && Arn?.startsWith(invitationArnPrefix),
+    );
+
+    if (openInvitation) {
+      await client.send(new DeclineHandshakeCommand({ HandshakeId: openInvitation.Id }));
+
+      return;
+    }
+  }
+}
+
 /**
  * Invites the account into this organization, tagged as an Opsima account.
- * Returns the ID of the invitation handshake.
+ * Returns the invitation handshake.
  */
-async function inviteAccount(accountId: string): Promise<string> {
-  const { Handshake } = await org.send(
+async function inviteAccount(accountId: string): Promise<Handshake> {
+  const { Handshake: invitation } = await org.send(
     new InviteAccountToOrganizationCommand({
       Target: {
         Type: HandshakePartyType.ACCOUNT,
@@ -376,11 +420,77 @@ async function inviteAccount(accountId: string): Promise<string> {
     }),
   );
 
-  if (!Handshake?.Id) {
+  if (!invitation?.Id) {
     throw new Error("HandshakeId missing");
   }
 
-  return Handshake.Id;
+  return invitation;
+}
+
+function isOneTimePasscodeRequired(invitation: Handshake): boolean {
+  return (invitation.Resources ?? []).some(({ Type }) => Type === "VERIFICATION_METHOD");
+}
+
+async function waitForOneTimePasscode(
+  accountId: string,
+  invitation: Handshake,
+  credentials: SessionCredentials,
+): Promise<string> {
+  const maxAttempts = 24;
+  const delayMs = 5000;
+  const s3 = new S3Client({ region: OPSIMA_ONE_TIME_PASSCODE_BUCKET_REGION, credentials });
+  let lastRead = "";
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const { Body } = await s3.send(
+        new GetObjectCommand({
+          Bucket: OPSIMA_ONE_TIME_PASSCODE_BUCKET,
+          Key: `${accountId}.json`,
+        }),
+      );
+      const { passcode, receivedAt } = JSON.parse(await Body!.transformToString()) as {
+        passcode: string;
+        receivedAt: string;
+      };
+
+      if (new Date(receivedAt) >= invitation.RequestedTimestamp!) {
+        return passcode;
+      }
+
+      lastRead = `passcode received at ${receivedAt}, before the invitation`;
+    } catch (err) {
+      if (!(err instanceof Error) || !["AccessDenied", "NoSuchKey"].includes(err.name)) {
+        throw err;
+      }
+
+      lastRead = err.message;
+    }
+
+    await sleep(delayMs);
+  }
+
+  throw new Error(
+    `No one-time passcode received within ${(maxAttempts * delayMs) / 1000} seconds of the invitation (last read: ${lastRead})`,
+  );
+}
+
+function addOneTimePasscodeToRequest(client: OrganizationsClient, oneTimePasscode: string): void {
+  client.middlewareStack.add(
+    (next) => (args) => {
+      const request = args.request as { body: string | Uint8Array };
+      const body = JSON.parse(Buffer.from(request.body as Uint8Array).toString("utf8")) as {
+        OneTimePasscode?: string;
+      };
+
+      if (!body.OneTimePasscode) {
+        request.body = JSON.stringify({ ...body, OneTimePasscode: oneTimePasscode });
+      }
+
+      return next(args);
+    },
+    { step: "build", priority: "high", name: "addOneTimePasscodeToRequest" },
+  );
 }
 
 /**
@@ -390,9 +500,16 @@ async function inviteAccount(accountId: string): Promise<string> {
 async function acceptInvitationAsInvitedAccount(
   handshakeId: string,
   credentials: SessionCredentials,
+  oneTimePasscode: string | undefined,
 ): Promise<void> {
-  await new OrganizationsClient({ credentials }).send(
-    new AcceptHandshakeCommand({ HandshakeId: handshakeId }),
+  const invitedAccountOrg = new OrganizationsClient({ credentials });
+
+  if (oneTimePasscode) {
+    addOneTimePasscodeToRequest(invitedAccountOrg, oneTimePasscode);
+  }
+
+  await invitedAccountOrg.send(
+    new AcceptHandshakeCommand({ HandshakeId: handshakeId, OneTimePasscode: oneTimePasscode }),
   );
 }
 
@@ -440,8 +557,10 @@ async function handleCreate(input: CreateInput): Promise<ActionResult> {
 
 /**
  * INVITE: transfers an account from the Opsima Organization into this organization. Assumes the
- * account's Opsima role under a restricted session, verifies the account, invites it, accepts the
- * invitation on its behalf and moves it into the Opsima OU.
+ * account's Opsima role under a restricted session, verifies the account, declines the invitation of
+ * this organization still open from a previous attempt, invites the account, reads the one-time
+ * passcode AWS sent for the invitation when it requires one, accepts the invitation on its behalf and
+ * moves it into the Opsima OU.
  */
 async function handleInvite(
   input: InviteInput,
@@ -470,12 +589,27 @@ async function handleInvite(
       verifyInvitedAccount(accountId, invitedAccountCredentials),
     );
 
-    const invitationHandshakeId = await runStep("INVITE_ACCOUNT", () => inviteAccount(accountId));
+    await runStep("DECLINE_OPEN_INVITATION", () =>
+      declineOpenInvitation(managementAccountId, invitedAccountCredentials),
+    );
+
+    const invitation = await runStep("INVITE_ACCOUNT", () => inviteAccount(accountId));
+    const invitationHandshakeId = invitation.Id!;
 
     handshakeId = invitationHandshakeId;
 
+    const oneTimePasscode = isOneTimePasscodeRequired(invitation)
+      ? await runStep("WAIT_FOR_ONE_TIME_PASSCODE", () =>
+          waitForOneTimePasscode(accountId, invitation, invitedAccountCredentials),
+        )
+      : undefined;
+
     await runStep("ACCEPT_INVITATION", () =>
-      acceptInvitationAsInvitedAccount(invitationHandshakeId, invitedAccountCredentials),
+      acceptInvitationAsInvitedAccount(
+        invitationHandshakeId,
+        invitedAccountCredentials,
+        oneTimePasscode,
+      ),
     );
     await runStep("MOVE_ACCOUNT", () => moveAccountToOrganizationalUnit(accountId));
   } catch (err) {

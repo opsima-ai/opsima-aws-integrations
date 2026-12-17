@@ -1,6 +1,6 @@
 {
   "name": "handle-opsima-accounts",
-  "version": "11.1.0",
+  "version": "11.2.0-rc.1",
   "private": true,
   "description": "Lambda function deployed in the customer's Management Account to create and transfer Opsima dedicated accounts",
   "license": "Apache-2.0",
@@ -17,7 +17,8 @@
     "package": "bash scripts/package.sh"
   },
   "dependencies": {
-    "@aws-sdk/client-organizations": "^3.600.0",
+    "@aws-sdk/client-organizations": "^3.1187.0",
+    "@aws-sdk/client-s3": "^3.1187.0",
     "@aws-sdk/client-sts": "^3.600.0"
   },
   "devDependencies": {

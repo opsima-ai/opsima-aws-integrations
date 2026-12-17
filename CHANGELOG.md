@@ -5,6 +5,25 @@ All notable changes to this repository are documented here. The format follows
 
 ## [Unreleased]
 
+AWS can now require a one-time passcode to accept an invitation to an Organization. This version supports it.
+
+### Lambda
+- Account transfers use the one-time passcode when AWS requires one.
+- An invitation left open by a previous transfer is declined before a new one is sent.
+- The execution role of the function gets no additional permission.
+- Dependency lockfile refreshed.
+
+### SCP
+- `opsima-scp-ou.json` and `opsima-scp-root.json`: allow `organizations:DeclineHandshake`, on invitations from the
+  Opsima Organization only.
+
+### Terraform
+- `opsima-remote-access`: new input `opsima_one_time_passcode_bucket`. Keep the default value.
+
+### CloudFormation
+- `opsima-cloud_formation-full_access_lambda.yaml`: new parameter `OpsimaOneTimePasscodeBucket`. Keep the default
+  value.
+
 ## [11.1.0]
 
 ### Terraform

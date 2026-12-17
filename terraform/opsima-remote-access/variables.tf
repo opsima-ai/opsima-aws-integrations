@@ -33,6 +33,17 @@ variable "opsima_management_account_id" {
   }
 }
 
+variable "opsima_one_time_passcode_bucket" {
+  description = "Opsima S3 bucket from which a transferred account reads the one-time passcode required to accept its invitation. Provided by Opsima: the default is the only valid value."
+  type        = string
+  default     = "opsima-otp-prod"
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.opsima_one_time_passcode_bucket))
+    error_message = "opsima_one_time_passcode_bucket must be a valid S3 bucket name."
+  }
+}
+
 # Provided by Opsima for your Organization
 
 variable "external_id" {
