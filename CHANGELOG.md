@@ -10,7 +10,6 @@ AWS can now require a one-time passcode to accept an invitation to an Organizati
 ### Lambda
 - Account transfers use the one-time passcode when AWS requires one.
 - An invitation left open by a previous transfer is declined before a new one is sent.
-- A transfer no longer fails when the trust policy of the transferred account takes a few seconds to propagate.
 - The execution role of the function gets no additional permission.
 - Dependency lockfile refreshed.
 
