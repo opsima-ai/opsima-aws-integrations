@@ -51,7 +51,7 @@ type SessionCredentials = {
   sessionToken: string;
 };
 
-const LAMBDA_VERSION = "11.2.0-rc.2";
+const LAMBDA_VERSION = "11.2.0-rc.3";
 const ROLE_NAME = "OpsimaOrganizationAccountAccessRole";
 const OPSIMA_OU_ID = process.env.OPSIMA_OU_ID!;
 const ORGANIZATION_ROOT_ID = process.env.ORGANIZATION_ROOT_ID!;
@@ -72,22 +72,6 @@ const org = new OrganizationsClient({});
 const sts = new STSClient({});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function retryWithBackoff<T>(action: () => Promise<T>): Promise<T> {
-  const maxAttempts = 5;
-  const initialDelayMs = 2000;
-
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await action();
-    } catch (err) {
-      if (attempt === maxAttempts) {
-        throw err;
-      }
-      await sleep(initialDelayMs * 2 ** (attempt - 1));
-    }
-  }
-}
 
 function ok(body: Record<string, unknown>): ActionResult {
   return { statusCode: 200, body };
@@ -234,15 +218,27 @@ async function waitForAccountCreation(createRequestId: string): Promise<string> 
  * seconds to propagate right after creation or acceptance.
  */
 async function moveAccountToOrganizationalUnit(accountId: string): Promise<void> {
-  await retryWithBackoff(() =>
-    org.send(
-      new MoveAccountCommand({
-        AccountId: accountId,
-        SourceParentId: ORGANIZATION_ROOT_ID,
-        DestinationParentId: OPSIMA_OU_ID,
-      }),
-    ),
-  );
+  const maxAttempts = 5;
+  const initialDelayMs = 2000;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await org.send(
+        new MoveAccountCommand({
+          AccountId: accountId,
+          SourceParentId: ORGANIZATION_ROOT_ID,
+          DestinationParentId: OPSIMA_OU_ID,
+        }),
+      );
+
+      return;
+    } catch (err) {
+      if (attempt === maxAttempts) {
+        throw err;
+      }
+      await sleep(initialDelayMs * 2 ** (attempt - 1));
+    }
+  }
 }
 
 /**
@@ -331,22 +327,18 @@ function buildAcceptInvitationSessionPolicy(
  * Assumes the Opsima role inside the invited account, with the restrictive session policy above.
  * Succeeding here already proves that the role's trust policy has been handed over to this
  * management account before the invitation.
- * 5 attempts with exponential backoff (2, 4, 8, 16 s): the trust policy can take a few seconds to
- * propagate after this handover.
  */
 async function assumeInvitedAccountRole(
   accountId: string,
   managementAccountId: string,
 ): Promise<SessionCredentials> {
-  const { Credentials } = await retryWithBackoff(() =>
-    sts.send(
-      new AssumeRoleCommand({
-        RoleArn: `arn:aws:iam::${accountId}:role/${ROLE_NAME}`,
-        RoleSessionName: "opsima-accept-invitation",
-        DurationSeconds: ASSUME_ROLE_DURATION_SECONDS,
-        Policy: buildAcceptInvitationSessionPolicy(accountId, managementAccountId),
-      }),
-    ),
+  const { Credentials } = await sts.send(
+    new AssumeRoleCommand({
+      RoleArn: `arn:aws:iam::${accountId}:role/${ROLE_NAME}`,
+      RoleSessionName: "opsima-accept-invitation",
+      DurationSeconds: ASSUME_ROLE_DURATION_SECONDS,
+      Policy: buildAcceptInvitationSessionPolicy(accountId, managementAccountId),
+    }),
   );
 
   if (!Credentials?.AccessKeyId || !Credentials.SecretAccessKey || !Credentials.SessionToken) {
