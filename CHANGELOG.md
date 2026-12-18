@@ -5,6 +5,8 @@ All notable changes to this repository are documented here. The format follows
 
 ## [Unreleased]
 
+## [11.2.0]
+
 AWS can now require a one-time passcode to accept an invitation to an Organization. This version supports it.
 
 ### Lambda
