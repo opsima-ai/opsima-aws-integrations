@@ -14,7 +14,7 @@ provider "aws" {
 }
 
 module "opsima_cur" {
-  source = "git::https://github.com/opsima-ai/opsima-aws-integrations.git//terraform/opsima-cur-access?ref=v11.1.0"
+  source = "git::https://github.com/opsima-ai/opsima-aws-integrations.git//terraform/opsima-cur-access?ref=v11.2.0"
 
   # Values provided by Opsima
   external_id = var.opsima_external_id
